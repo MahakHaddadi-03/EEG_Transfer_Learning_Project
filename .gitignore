@@ -1,0 +1,36 @@
+# Python and tools
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+.venv/
+venv/
+.env
+.env.*
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+*.log
+
+# Data and outputs: ignore contents, keep folders
+data/raw/**
+!data/raw/**/
+data/processed/**
+!data/processed/**/
+outputs/**
+!outputs/**/
+!**/.gitkeep
+
+# EEG files anywhere
+*.gdf
+*.edf
+*.mat
+*.set
+*.fif

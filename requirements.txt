@@ -1,0 +1,13 @@
+# Conda environment: eeg-project, Python 3.11.17
+# Versions read with pip list on 2026-11-28
+--extra-index-url https://download.pytorch.org/whl/cu124
+numpy==2.4.6
+scipy==1.17.1
+pandas==3.1.0
+scikit-learn==1.9.1
+matplotlib==3.11.2
+mne==1.13.2
+moabb==1.7.2
+torch==2.6.0+cu124
+langgraph==1.2.17
+ipykernel==7.4.0
