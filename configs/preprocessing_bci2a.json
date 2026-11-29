@@ -1,0 +1,9 @@
+{
+  "raw_dir": "data/raw/BCI_IV_2a",
+  "output_dir": "data/processed/bci2a",
+  "manifest_path": "data/metadata/bci2a_preprocessing_manifest.csv",
+  "l_freq_hz": 8.0,
+  "h_freq_hz": 30.0,
+  "tmin_after_cue_s": 0.5,
+  "tmax_after_cue_s": 2.5
+}
