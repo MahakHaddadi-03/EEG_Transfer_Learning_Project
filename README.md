@@ -42,6 +42,35 @@ Raw data is never committed and never modified. Keep raw and processed data sepa
 
 Each stage must be tested and approved before the next one starts.
 
+Stage 5 EEGNet files
+
+Copy these three files into the matching folders of your project:
+- src/eegnet.py
+- src/eegnet_baseline.py
+- tests/test_eegnet.py
+
+No existing project file is overwritten by this package. Check that these names do not already exist before copying.
+
+First run the focused tests:
+  python -m pytest tests/test_eegnet.py -q
+
+Then run a small two-subject smoke test (requires the real processed BCI IV-2a files):
+  python -m src.eegnet_baseline --subjects 1 2 3 --max-epochs 3 --patience 2
+
+If that succeeds, run all nine LOSO folds:
+  python -m src.eegnet_baseline
+
+The script defaults to CUDA when available and CPU otherwise. To force CPU:
+  python -m src.eegnet_baseline --device cpu
+
+Important protocol details:
+- This is Stage 5 zero-shot EEGNet, not UDA.
+- Target Session T is never loaded.
+- Target Session E is used only for final scoring.
+- One source subject (rotated deterministically across folds) is held out for validation to select the epoch count; then a fresh model is trained on all source subjects for that number of epochs.
+- Rejected trials are excluded in the primary analysis.
+
+
 ## Docs
 
 - `docs/project_description.md` — project description and scenario
