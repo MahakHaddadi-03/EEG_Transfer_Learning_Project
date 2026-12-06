@@ -32,7 +32,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -44,9 +44,15 @@ from sklearn.metrics import accuracy_score, balanced_accuracy_score, cohen_kappa
 from src import adaptation
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-STRATEGIES = ("none", "ea", "coral")
+STRATEGIES = ("none", "ea", "coral")  # core three (kept for continuity)
+# Full factorial library, fixed BEFORE running it on OpenBMI (decision D15):
+#   covariance alignment in {none, EA, RA}  x  feature alignment in {none, mean, CORAL}
+COV_ALIGN = ("none", "ea", "ra")
+FEAT_ALIGN = ("none", "mean", "coral")
+LIBRARY = ("none", "ea", "ra", "mean", "ea+mean", "ra+mean", "coral", "ea+coral", "ra+coral")
 N_COMPONENTS = 4
 CORAL_REG = 0.1  # fixed in advance, never tuned
+RA_SHRINK = 0.01  # fixed; single-trial covariances of band-passed EEG are near singular
 EPS = 1e-10
 
 
@@ -61,6 +67,7 @@ class Source:
     cov_adapt: np.ndarray  # (n, C, C) all trials of the adaptation session (unlabeled use)
     cov_train: np.ndarray  # (m, C, C) left/right trials
     y_train: np.ndarray    # (m,) 0 = left, 1 = right
+    _cache: dict = field(default_factory=dict, repr=False, compare=False)  # whiteners, class means
 
 
 @dataclass
@@ -122,52 +129,138 @@ def _check_sources(sources: list[Source]) -> None:
 
 
 # --------------------------------------------------------------------------
-# Strategies. Each returns (train_features, y_train, test_features, diagnostics).
+# Riemannian (affine-invariant) mean, used by RA
+# --------------------------------------------------------------------------
+def _sym_apply(matrix: np.ndarray, fn) -> np.ndarray:
+    """Apply fn to the eigenvalues of symmetric matrices (works on stacks)."""
+    values, vectors = np.linalg.eigh((matrix + np.swapaxes(matrix, -1, -2)) / 2.0)
+    return np.matmul(vectors * fn(values)[..., None, :], np.swapaxes(vectors, -1, -2))
+
+
+def riemann_mean(
+    covs: np.ndarray, tol: float = 1e-9, max_iter: int = 100, shrink: float = 0.0
+) -> np.ndarray:
+    """Affine-invariant (Karcher) mean of SPD matrices by fixed-point iteration.
+
+    shrink: every matrix is first moved toward a scaled identity,
+    (1-shrink) C + shrink tr(C)/n I. Needed for real EEG because a single-trial
+    covariance can have eigenvalues at rounding level, where log is undefined.
+    The same constant is used for every subject (it is not tuned).
+    """
+    covs = np.asarray(covs, dtype=np.float64)
+    if shrink:
+        n = covs.shape[-1]
+        scale = np.trace(covs, axis1=-2, axis2=-1)[:, None, None] / n
+        covs = (1.0 - shrink) * covs + shrink * scale * np.eye(n)
+    mean = covs.mean(axis=0)
+    for _ in range(max_iter):
+        root = _sym_apply(mean, np.sqrt)
+        inv_root = _sym_apply(mean, lambda v: 1.0 / np.sqrt(v))
+        tangent = _sym_apply(np.matmul(np.matmul(inv_root, covs), inv_root), np.log).mean(axis=0)
+        mean = np.matmul(np.matmul(root, _sym_apply(tangent, np.exp)), root)
+        if np.linalg.norm(tangent) < tol * max(1.0, np.linalg.norm(mean)):
+            break
+    return (mean + mean.T) / 2.0
+
+
+def whitener(cov_adapt: np.ndarray, cov_align: str) -> np.ndarray:
+    """Spatial transform W of the covariance-alignment step ('none' -> identity)."""
+    n = cov_adapt.shape[-1]
+    if cov_align == "none":
+        return np.eye(n)
+    if cov_align == "ea":
+        return ea_whitener(cov_adapt)
+    if cov_align == "ra":
+        ref = riemann_mean(cov_adapt, shrink=RA_SHRINK)
+        if not np.isfinite(ref).all():
+            raise ValueError("Riemannian reference contains NaN or infinite values")
+        return inv_sqrt(ref)
+    raise ValueError(f"unknown covariance alignment: {cov_align}")
+
+
+def _source_whitener(s: Source, cov_align: str) -> np.ndarray:
+    key = ("W", cov_align)
+    if key not in s._cache:
+        s._cache[key] = whitener(s.cov_adapt, cov_align)
+    return s._cache[key]
+
+
+def _source_class_means(s: Source):
+    if "cm" not in s._cache:
+        s._cache["cm"] = tuple((s.cov_train[s.y_train == k].sum(axis=0), int((s.y_train == k).sum())) for k in (0, 1))
+    return s._cache["cm"]
+
+
+# --------------------------------------------------------------------------
+# Strategies. A strategy = covariance alignment x feature alignment.
+# Every step uses only unlabeled target data (cov_adapt) and the source labels.
 # --------------------------------------------------------------------------
 def _fit_predict(Ftr, ytr, Fte):
     lda = LinearDiscriminantAnalysis().fit(Ftr, ytr)
     return lda.predict(Fte)
 
 
-def predict_none(sources: list[Source], target: Target) -> tuple[np.ndarray, dict]:
+def predict_strategy(sources: list[Source], target: Target, cov_align: str, feat_align: str) -> tuple[np.ndarray, dict]:
+    if cov_align not in COV_ALIGN or feat_align not in FEAT_ALIGN:
+        raise ValueError("unknown alignment")
     _check_sources(sources)
-    y = np.concatenate([s.y_train for s in sources])
-    covs = np.concatenate([s.cov_train for s in sources])
-    filt = csp_filters(_class_mean(covs, y, 0), _class_mean(covs, y, 1))
-    Ftr = log_power(filt, covs)
-    return _fit_predict(Ftr, y, log_power(filt, target.cov_test)), {}
-
-
-def predict_ea(sources: list[Source], target: Target) -> tuple[np.ndarray, dict]:
-    _check_sources(sources)
-    aligned, ys = [], []
-    for s in sources:
-        w = ea_whitener(s.cov_adapt)
-        aligned.append(np.matmul(np.matmul(w, s.cov_train), w.T))
+    ws = [_source_whitener(s, cov_align) for s in sources]
+    # Aligned pooled class-mean covariances: mean_k = sum_s W_s S_sk W_s^T / n_k
+    pooled = []
+    for k in (0, 1):
+        total, count = 0.0, 0
+        for s, w in zip(sources, ws):
+            ssum, n = _source_class_means(s)[k]
+            total = total + w @ ssum @ w.T
+            count += n
+        pooled.append(total / count)
+    filt = csp_filters(pooled[0], pooled[1])
+    w_t = whitener(target.cov_adapt, cov_align)
+    diag = {}
+    if cov_align != "none":
+        diag["target_ref_cond"] = float(np.linalg.cond(np.linalg.inv(w_t) @ np.linalg.inv(w_t).T))
+    f_test = log_power(filt @ w_t, target.cov_test)
+    train_feats, ys = [], []
+    need_adapt = feat_align != "none"
+    f_adapt_t = log_power(filt @ w_t, target.cov_adapt) if need_adapt else None
+    for s, w in zip(sources, ws):
+        f_tr = log_power(filt @ w, s.cov_train)
+        if feat_align == "mean":
+            f_tr = f_tr - log_power(filt @ w, s.cov_adapt).mean(axis=0)
+        elif feat_align == "coral":
+            a = adaptation.coral_matrix(log_power(filt @ w, s.cov_adapt), f_adapt_t, reg=CORAL_REG)
+            f_tr = f_tr @ a
+        train_feats.append(f_tr)
         ys.append(s.y_train)
-    covs, y = np.concatenate(aligned), np.concatenate(ys)
-    filt = csp_filters(_class_mean(covs, y, 0), _class_mean(covs, y, 1))
-    w_t = ea_whitener(target.cov_adapt)
-    test = np.matmul(np.matmul(w_t, target.cov_test), w_t.T)
-    ref_t = np.asarray(target.cov_adapt).mean(axis=0)
-    diag = {"ea_target_ref_cond": float(np.linalg.cond(ref_t))}
-    return _fit_predict(log_power(filt, covs), y, log_power(filt, test)), diag
+    if feat_align == "mean":
+        f_test = f_test - f_adapt_t.mean(axis=0)
+    return _fit_predict(np.concatenate(train_feats), np.concatenate(ys), f_test), diag
 
 
-def predict_coral(sources: list[Source], target: Target) -> tuple[np.ndarray, dict]:
-    _check_sources(sources)
-    y = np.concatenate([s.y_train for s in sources])
-    covs = np.concatenate([s.cov_train for s in sources])
-    filt = csp_filters(_class_mean(covs, y, 0), _class_mean(covs, y, 1))
-    f_target = log_power(filt, target.cov_adapt)
-    aligned = []
-    for s in sources:
-        a = adaptation.coral_matrix(log_power(filt, s.cov_adapt), f_target, reg=CORAL_REG)
-        aligned.append(log_power(filt, s.cov_train) @ a)
-    return _fit_predict(np.concatenate(aligned), y, log_power(filt, target.cov_test)), {}
+def _make(cov_align: str, feat_align: str) -> Callable:
+    def predictor(sources, target):
+        return predict_strategy(sources, target, cov_align, feat_align)
+    return predictor
 
 
-PREDICTORS: dict[str, Callable] = {"none": predict_none, "ea": predict_ea, "coral": predict_coral}
+def predict_none(sources, target):
+    return predict_strategy(sources, target, "none", "none")
+
+
+def predict_ea(sources, target):
+    return predict_strategy(sources, target, "ea", "none")
+
+
+def predict_coral(sources, target):
+    return predict_strategy(sources, target, "none", "coral")
+
+
+def _name(c: str, f: str) -> str:
+    return c if f == "none" else (f if c == "none" else f"{c}+{f}")
+
+
+PREDICTORS: dict[str, Callable] = {_name(c, f): _make(c, f) for c in COV_ALIGN for f in FEAT_ALIGN}
+assert set(PREDICTORS) == set(LIBRARY)
 
 
 def register_strategy(name: str, fn: Callable) -> None:
@@ -215,11 +308,15 @@ def load_openbmi(
     subjects: Iterable[int],
     processed_dir: Path | None = None,
     phases: str = "both",
+    max_abs_uv: float | None = None,
 ):
     """OpenBMI: session 1 = adapt/train, session 2 = test.
 
     phases: 'both' (train+test phase, 200 trials), 'train' (100 trials, no
     feedback) or 'test' (100 trials, online feedback). Applied to every set.
+    max_abs_uv: optional sensitivity analysis. A trial is dropped (in every set,
+    from its own amplitude only, never from labels) when max |x| exceeds this
+    fixed threshold. Assumes the stored data are in microvolts (unverified).
     """
     if phases not in {"both", "train", "test"}:
         raise ValueError("phases must be both, train or test")
@@ -234,10 +331,17 @@ def load_openbmi(
         with np.load(path) as f:
             d = {k: f[k] for k in keys}
         sel = np.isin(d["phase"], keep_phase) & ~d["rejected"].astype(bool)
+        if max_abs_uv is not None:
+            peak = np.abs(d["X"]).max(axis=(1, 2))
+            if with_labels:  # count each session once
+                dropped[0] += int((sel & (peak > max_abs_uv)).sum())
+            sel &= peak <= max_abs_uv
         covs = trial_covariances(d["X"][sel])
         y = d["y"][sel] if with_labels else None
         return covs, y
 
+    dropped = [0]
+    load_openbmi.last_dropped = dropped
     sources, targets, y_tests = {}, {}, {}
     for s in subjects:
         covs1, y1 = read(s, 1, True)
@@ -278,6 +382,7 @@ def run_loso(sources, targets, y_tests, strategies=STRATEGIES, verbose=True) -> 
                 "n_train_trials": int(sum(len(s.y_train) for s in src)),
                 "n_adapt_trials_unlabeled": int(len(targets[t].cov_adapt)),
                 "n_test_trials": int(len(y_tests[t])),
+                "pred_right_fraction": float(np.mean(np.asarray(y_pred) == 1)),
                 **m, **diag,
             })
             if verbose:
@@ -320,6 +425,9 @@ def summarize(rows: list[dict], strategies: Iterable[str], metric: str = "balanc
     stacked = np.vstack([table[s] for s in strategies])
     out["oracle_upper_bound"] = {
         "mean": float(stacked.max(axis=0).mean()),
+        "minus_best_fixed": float(stacked.max(axis=0).mean() - table[out["best_fixed_strategy"]].mean()),
+        "n_subjects_where_each_strategy_is_best": {
+            s: int((stacked.argmax(axis=0) == i).sum()) for i, s in enumerate(strategies)},
         "note": "Per-subject best strategy chosen with test labels: upper bound only, never deployable; "
                 "inflated by noise (winner's curse).",
     }
@@ -344,7 +452,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--label-dir", type=Path, default=None)
     p.add_argument("--phases", choices=["both", "train", "test"], default="both")
     p.add_argument("--rejected-policy", choices=["exclude", "include"], default="exclude")
-    p.add_argument("--strategies", nargs="+", default=list(STRATEGIES))
+    p.add_argument("--strategies", nargs="+", default=list(LIBRARY), choices=sorted(LIBRARY))
+    p.add_argument("--max-abs-uv", type=float, default=None,
+                   help="OpenBMI sensitivity: drop trials whose peak |amplitude| exceeds this (assumes microvolts)")
     p.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "outputs" / "cov_uda")
     a = p.parse_args(argv)
     if a.dataset == "bci2a":
@@ -353,8 +463,10 @@ def main(argv: list[str] | None = None) -> None:
         tag = f"bci2a_{a.rejected_policy}"
     else:
         subjects = a.subjects or list(range(1, 55))
-        data = load_openbmi(subjects, a.processed_dir, a.phases)
-        tag = f"openbmi_{a.phases}"
+        data = load_openbmi(subjects, a.processed_dir, a.phases, a.max_abs_uv)
+        tag = f"openbmi_{a.phases}" + (f"_maxabs{a.max_abs_uv:g}" if a.max_abs_uv is not None else "")
+        if a.max_abs_uv is not None:
+            print(f"[amplitude filter] dropped {load_openbmi.last_dropped[0]} trials (max_abs_uv={a.max_abs_uv:g})")
     rows = run_loso(*data, strategies=a.strategies)
     summary = summarize(rows, a.strategies)
     summary["dataset"], summary["tag"] = a.dataset, tag

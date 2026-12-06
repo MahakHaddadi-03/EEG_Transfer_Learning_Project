@@ -232,3 +232,111 @@ def test_new_strategy_can_be_registered():
     rows = cu.run_loso(sources, targets, y_tests, strategies=("none", "dummy"), verbose=False)
     assert {r["strategy"] for r in rows} == {"none", "dummy"}
     del cu.PREDICTORS["dummy"]
+
+
+# ---- strategy library (D15) ----
+def test_library_is_full_factorial_and_registered():
+    assert set(cu.LIBRARY) == set(cu.PREDICTORS)
+    assert len(cu.LIBRARY) == len(cu.COV_ALIGN) * len(cu.FEAT_ALIGN) == 9
+
+
+def test_riemann_mean_of_scalar_multiples_is_geometric_mean():
+    a = np.array([1.0, 4.0, 16.0])
+    covs = a[:, None, None] * np.eye(3)
+    assert np.allclose(cu.riemann_mean(covs), 4.0 * np.eye(3), atol=1e-8)
+
+
+def test_riemann_mean_is_affine_equivariant_and_ra_whitens_it():
+    X, _ = make_data(5, n=40, ch=6, samples=200)
+    covs = cu.trial_covariances(X)
+    m = cu.riemann_mean(covs)
+    w = cu.whitener(covs, "ra")
+    scale = np.trace(covs, axis1=-2, axis2=-1)[:, None, None] / 6
+    shrunk = (1 - cu.RA_SHRINK) * covs + cu.RA_SHRINK * scale * np.eye(6)
+    aligned = np.matmul(np.matmul(w, shrunk), w.T)
+    assert np.allclose(cu.riemann_mean(aligned), np.eye(6), atol=1e-6)
+    a = np.random.default_rng(0).normal(size=(6, 6)) + 3 * np.eye(6)
+    mapped = np.matmul(np.matmul(a, covs), a.T)
+    assert np.allclose(cu.riemann_mean(mapped), a @ m @ a.T, rtol=1e-5, atol=1e-6)
+
+
+def test_generic_ea_matches_hand_written_ea_pipeline():
+    sources, targets, _ = make_subjects(4)
+    src = [sources[s] for s in (2, 3, 4)]
+    pred, _ = cu.predict_ea(src, targets[1])
+    aligned, ys = [], []
+    for s in src:
+        w = cu.ea_whitener(s.cov_adapt)
+        aligned.append(np.matmul(np.matmul(w, s.cov_train), w.T))
+        ys.append(s.y_train)
+    covs, y = np.concatenate(aligned), np.concatenate(ys)
+    filt = cu.csp_filters(cu._class_mean(covs, y, 0), cu._class_mean(covs, y, 1))
+    w_t = cu.ea_whitener(targets[1].cov_adapt)
+    test = np.matmul(np.matmul(w_t, targets[1].cov_test), w_t.T)
+    ref = LinearDiscriminantAnalysis().fit(cu.log_power(filt, covs), y).predict(cu.log_power(filt, test))
+    assert np.array_equal(pred, ref)
+
+
+def test_mean_alignment_removes_target_feature_shift():
+    """A constant log-power offset of the target (a global gain) must not change 'mean' predictions."""
+    sources, targets, _ = make_subjects(4)
+    src = [sources[s] for s in (2, 3, 4)]
+    t = targets[1]
+    gain = cu.Target(t.name, t.cov_adapt * 9.0, t.cov_test * 9.0)  # log-power shifts by log 9
+    assert np.array_equal(cu.PREDICTORS["mean"](src, t)[0], cu.PREDICTORS["mean"](src, gain)[0])
+
+
+def test_all_library_strategies_run_and_report_prediction_balance():
+    sources, targets, y_tests = make_subjects(4)
+    rows = cu.run_loso(sources, targets, y_tests, strategies=cu.LIBRARY, verbose=False)
+    assert len(rows) == 4 * 9
+    assert all(0.0 <= r["pred_right_fraction"] <= 1.0 for r in rows)
+
+
+def test_library_strategies_never_see_target_labels():
+    sources, targets, y_tests = make_subjects(4)
+    src = [sources[s] for s in (2, 3, 4)]
+    for name in cu.LIBRARY:
+        a, _ = cu.PREDICTORS[name](src, targets[1])
+        b, _ = cu.PREDICTORS[name](src, cu.Target(targets[1].name, targets[1].cov_adapt, targets[1].cov_test))
+        assert np.array_equal(a, b)
+
+
+def test_oracle_headroom_reported():
+    rows = []
+    vals = {"none": [0.5, 0.5], "ea": [0.7, 0.5], "ra": [0.5, 0.9]}
+    for strat, v in vals.items():
+        for i, x in enumerate(v):
+            rows.append({"target_subject": f"S{i}", "strategy": strat, "balanced_accuracy": x, "accuracy": x})
+    out = cu.summarize(rows, ("none", "ea", "ra"))
+    assert out["oracle_upper_bound"]["minus_best_fixed"] == pytest.approx(0.8 - 0.7)
+    assert out["oracle_upper_bound"]["n_subjects_where_each_strategy_is_best"] == {"none": 0, "ea": 1, "ra": 1}
+
+
+def test_openbmi_amplitude_filter_uses_amplitude_only(tmp_path):
+    _write_openbmi(tmp_path, [1, 2, 3], n=40)
+    with np.load(tmp_path / "S01_sess1.npz") as f:
+        d = {k: f[k] for k in f.files}
+    d["X"][5] *= 1000.0
+    np.savez(tmp_path / "S01_sess1.npz", **d)
+    thr = float(np.abs(d["X"]).max(axis=(1, 2))[np.arange(40) != 5].max()) * 2
+    s, t, y = cu.load_openbmi([1, 2, 3], tmp_path, phases="both", max_abs_uv=thr)
+    assert len(s[1].y_train) == 39 and len(t[1].cov_adapt) == 39
+    assert len(s[2].y_train) == 40
+    assert cu.load_openbmi.last_dropped[0] == 1
+
+
+def test_riemann_mean_survives_near_singular_trial_covariances():
+    rng = np.random.default_rng(0)
+    mix = rng.normal(size=(30, 20))
+    X = np.einsum("ck,tks->tcs", mix, rng.normal(size=(60, 20, 300))) + 1e-8 * rng.normal(size=(60, 30, 300))
+    covs = cu.trial_covariances(X)
+    assert min(np.linalg.eigvalsh(c)[0] for c in covs) < 1e-9 * np.trace(covs[0])
+    w = cu.whitener(covs, "ra")
+    assert np.isfinite(w).all()
+    # the shrunk Riemannian mean of the aligned covariances is the identity
+    n = covs.shape[-1]
+    scale = np.trace(covs, axis1=-2, axis2=-1)[:, None, None] / n
+    shrunk = (1 - cu.RA_SHRINK) * covs + cu.RA_SHRINK * scale * np.eye(n)
+    aligned = np.matmul(np.matmul(w, shrunk), w.T)
+    assert np.allclose(cu.riemann_mean(aligned), np.eye(n), atol=1e-5)
