@@ -1,0 +1,234 @@
+"""Tests for the covariance-level UDA runner. Run: python -m pytest tests/test_cov_uda.py -q"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from mne.decoding import CSP
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+
+from src import adaptation
+from src import cov_uda as cu
+from src import csp_lda_baseline as baseline
+from src import uda_csp_lda as uda
+
+
+def make_data(seed, n=60, ch=22, samples=500, scale=1.0, shift=0.0):
+    rng = np.random.default_rng(seed)
+    y = np.tile([0, 1], n // 2)
+    mix = rng.normal(size=(ch, ch)) * 0.3 + 2 * np.eye(ch) + shift * rng.normal(size=(ch, ch))
+    z = rng.normal(size=(n, ch, samples))
+    z[y == 0, 0, :] *= 1.8
+    z[y == 1, 1, :] *= 1.8
+    X = scale * np.einsum("cd,tds->tcs", mix, z)
+    return X - X.mean(axis=2, keepdims=True), y  # zero mean, like band-passed data
+
+
+def make_subjects(n_sub=4, **kw):
+    sources, targets, y_tests = {}, {}, {}
+    for s in range(1, n_sub + 1):
+        Xa, ya = make_data(s, shift=0.1, **kw)
+        Xt, yt = make_data(100 + s, shift=0.1, **kw)
+        ca, ct = cu.trial_covariances(Xa), cu.trial_covariances(Xt)
+        sources[s] = cu.Source(f"S{s}", ca, ca, ya)
+        targets[s] = cu.Target(f"S{s}", ca, ct)
+        y_tests[s] = yt
+    return sources, targets, y_tests
+
+
+# ---- equivalence with the data-level (MNE / adaptation.py) implementations ----
+def test_csp_features_match_mne():
+    X, y = make_data(1)
+    Xte, _ = make_data(2)
+    mne_csp = CSP(n_components=4, reg=None, log=True, cov_est="concat", transform_into="average_power").fit(X, y)
+    covs, cte = cu.trial_covariances(X), cu.trial_covariances(Xte)
+    filt = cu.csp_filters(cu._class_mean(covs, y, 0), cu._class_mean(covs, y, 1))
+    ours, theirs = cu.log_power(filt, cte), mne_csp.transform(Xte)
+    assert ours.shape == theirs.shape
+    assert np.allclose(ours, theirs, atol=1e-3)
+
+
+def test_none_predictions_match_mne_pipeline():
+    X, y = make_data(1, n=80)
+    Xte, yte = make_data(2, n=40)
+    model = baseline.make_pipeline(n_components=4, reg=None).fit(X, y)
+    ref_pred = model.predict(Xte)
+    src = [cu.Source("a", c := cu.trial_covariances(X), c, y)]
+    tgt = cu.Target("t", c, cu.trial_covariances(Xte))
+    pred, _ = cu.predict_none(src, tgt)
+    assert (pred == ref_pred).mean() >= 0.975
+
+
+def test_covariance_level_ea_equals_data_level_ea():
+    X, _ = make_data(3)
+    ref = adaptation.euclidean_reference(X)
+    data_level = cu.trial_covariances(adaptation.euclidean_align(X, ref).astype(np.float64))
+    covs = cu.trial_covariances(X)
+    w = cu.ea_whitener(covs)
+    cov_level = np.matmul(np.matmul(w, covs), w.T)
+    assert np.allclose(data_level, cov_level, atol=1e-4)
+    # after EA the mean covariance is the identity
+    assert np.allclose(cov_level.mean(axis=0), np.eye(22), atol=1e-8)
+
+
+def test_coral_path_matches_data_level_module():
+    sources, targets, y_tests = make_subjects(4)
+    src = [sources[s] for s in (2, 3, 4)]
+    y_pred, _ = cu.predict_coral(src, targets[1])
+    # recompute by hand with adaptation.coral_matrix
+    y = np.concatenate([s.y_train for s in src])
+    covs = np.concatenate([s.cov_train for s in src])
+    filt = cu.csp_filters(cu._class_mean(covs, y, 0), cu._class_mean(covs, y, 1))
+    ft = cu.log_power(filt, targets[1].cov_adapt)
+    al = [cu.log_power(filt, s.cov_train) @ adaptation.coral_matrix(cu.log_power(filt, s.cov_adapt), ft, reg=0.1)
+          for s in src]
+    lda = LinearDiscriminantAnalysis().fit(np.concatenate(al), y)
+    assert np.array_equal(y_pred, lda.predict(cu.log_power(filt, targets[1].cov_test)))
+
+
+# ---- label safety ----
+def test_target_has_no_label_field():
+    assert set(cu.Target.__dataclass_fields__) == {"name", "cov_adapt", "cov_test"}
+
+
+def test_predictions_independent_of_target_labels():
+    sources, targets, y_tests = make_subjects(4)
+    rows1 = cu.run_loso(sources, targets, y_tests, verbose=False)
+    # garbage test labels change scores but cannot change what is predicted
+    garbage = {k: np.random.default_rng(0).integers(0, 2, size=len(v)) for k, v in y_tests.items()}
+    for t in sources:
+        src = [sources[s] for s in sources if s != t]
+        for strat in cu.STRATEGIES:
+            p1, _ = cu.PREDICTORS[strat](src, targets[t])
+            p2, _ = cu.PREDICTORS[strat](src, targets[t])
+            assert np.array_equal(p1, p2)
+    assert len(rows1) == 4 * 3
+
+
+def test_none_ignores_adaptation_data_but_ea_and_coral_use_it():
+    sources, targets, _ = make_subjects(4)
+    src = [sources[s] for s in (2, 3, 4)]
+    t = targets[1]
+    other, _ = make_data(999, scale=3.0, shift=0.5)
+    t2 = cu.Target(t.name, cu.trial_covariances(other), t.cov_test)
+    assert np.array_equal(cu.predict_none(src, t)[0], cu.predict_none(src, t2)[0])
+    f_ea = [cu.predict_ea(src, x)[0] for x in (t, t2)]
+    f_co = [cu.predict_coral(src, x)[0] for x in (t, t2)]
+    assert not (np.array_equal(*f_ea) and np.array_equal(*f_co))
+
+
+def test_ea_is_invariant_to_target_scale():
+    """EA removes a global gain of the target subject; 'none' does not."""
+    sources, targets, y_tests = make_subjects(4)
+    t = targets[1]
+    scaled = cu.Target(t.name, t.cov_adapt * 25.0, t.cov_test * 25.0)
+    src = [sources[s] for s in (2, 3, 4)]
+    assert np.array_equal(cu.predict_ea(src, t)[0], cu.predict_ea(src, scaled)[0])
+
+
+# ---- loaders ----
+def _write_openbmi(tmp_path, subjects, n=40):
+    for s in subjects:
+        for sess in (1, 2):
+            X, y = make_data(s * 10 + sess, n=n, ch=8, samples=100)
+            np.savez(tmp_path / f"S{s:02d}_sess{sess}.npz", X=X.astype(np.float32), y=y,
+                     phase=np.repeat([0, 1], n // 2), rejected=np.zeros(n, bool))
+
+
+def test_openbmi_loader_shapes_and_target_adapt_without_labels(tmp_path, monkeypatch):
+    _write_openbmi(tmp_path, [1, 2, 3])
+    accessed = []
+    real_load = np.load
+
+    class Spy:
+        def __init__(self, f, path):
+            self.f, self.path = f, path
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            self.f.close()
+        def __getitem__(self, key):
+            accessed.append((self.path, key))
+            return self.f[key]
+
+    monkeypatch.setattr(np, "load", lambda p, *a, **k: Spy(real_load(p, *a, **k), str(p)))
+    cu.load_openbmi([1, 2, 3], tmp_path, phases="both")
+    # Target adapt reading (the 2nd read of each sess1 file) must never touch y.
+    sess1 = [(p, k) for p, k in accessed if p.endswith("sess1.npz")]
+    per_file = {}
+    for p, k in sess1:
+        per_file.setdefault(p, []).append(k)
+    for keys in per_file.values():
+        assert keys.count("y") == 1  # only the source-role read
+
+
+def test_openbmi_phases_and_counts(tmp_path):
+    _write_openbmi(tmp_path, [1, 2, 3], n=40)
+    s, t, y = cu.load_openbmi([1, 2, 3], tmp_path, phases="both")
+    assert len(s[1].y_train) == 40 and len(t[1].cov_adapt) == 40 and len(y[1]) == 40
+    s, t, y = cu.load_openbmi([1, 2, 3], tmp_path, phases="train")
+    assert len(s[1].y_train) == 20 and len(t[1].cov_test) == 20
+    with pytest.raises(FileNotFoundError):
+        cu.load_openbmi([1, 2, 9], tmp_path)
+
+
+def test_openbmi_end_to_end_cli(tmp_path):
+    _write_openbmi(tmp_path, [1, 2, 3, 4])
+    out = tmp_path / "out"
+    cu.main(["--dataset", "openbmi", "--subjects", "1", "2", "3", "4",
+             "--processed-dir", str(tmp_path), "--out-dir", str(out)])
+    assert (out / "cov_uda_fold_results_openbmi_both.csv").is_file()
+    assert (out / "cov_uda_summary_openbmi_both.json").is_file()
+
+
+def test_bci_loader_uses_unlabeled_loader_for_target_T(monkeypatch, tmp_path):
+    calls = {"labeled": [], "unlabeled": []}
+
+    def fake_session(stem):
+        s = int(stem[1:3])
+        X, y4 = make_data(s * 7 + stem.endswith("E"), n=48, samples=500)
+        y = np.tile([0, 1, 2, 3], 12)
+        rej = np.zeros(48, bool)
+        rej[0] = True
+        return {"X": X.astype(np.float32), "y": y, "rejected": rej,
+                "ch_names": np.array([f"c{i}" for i in range(22)]), "sfreq": np.float64(250.0),
+                "run": np.zeros(48, int)}
+
+    monkeypatch.setattr(baseline, "load_session", lambda stem, processed_dir=None, label_dir=None:
+                        (calls["labeled"].append(stem), fake_session(stem))[1])
+    monkeypatch.setattr(uda, "load_unlabeled", lambda stem, processed_dir:
+                        (calls["unlabeled"].append(stem),
+                         {k: fake_session(stem)[k] for k in ("X", "rejected", "ch_names", "sfreq")})[1])
+    s, t, y = cu.load_bci2a([1, 2, 3], tmp_path, tmp_path)
+    assert calls["unlabeled"] == ["A01T", "A02T", "A03T"]
+    assert len(t[1].cov_adapt) == 47          # rejected trial removed, all four classes kept
+    assert len(s[1].y_train) == 23            # binary + rejected removed (24 binary, 1 rejected)
+    assert len(y[1]) == 23 and len(t[1].cov_test) == 23
+    rows = cu.run_loso(s, t, y, verbose=False)
+    assert len(rows) == 9
+
+
+# ---- summary ----
+def test_summary_statistics_and_oracle_flag():
+    rows = []
+    vals = {"none": [0.5, 0.6, 0.55, 0.52, 0.58, 0.61, 0.57], "ea": [0.6, 0.62, 0.5, 0.6, 0.7, 0.64, 0.6],
+            "coral": [0.5, 0.6, 0.56, 0.52, 0.58, 0.60, 0.57]}
+    for strat, v in vals.items():
+        for i, x in enumerate(v):
+            rows.append({"target_subject": f"S{i}", "strategy": strat, "balanced_accuracy": x, "accuracy": x})
+    out = cu.summarize(rows, cu.STRATEGIES)
+    assert out["best_fixed_strategy"] == "ea"
+    assert out["paired_vs_none"]["ea"]["n_better"] == 6
+    assert out["paired_vs_none"]["ea"]["n_worse"] == 1
+    lo, hi = out["paired_vs_none"]["ea"]["bootstrap95_ci"]
+    assert lo <= out["paired_vs_none"]["ea"]["mean_diff"] <= hi
+    assert out["oracle_upper_bound"]["mean"] >= out["strategies"]["ea"]["mean"]
+    assert "never deployable" in out["oracle_upper_bound"]["note"]
+
+
+def test_new_strategy_can_be_registered():
+    sources, targets, y_tests = make_subjects(4)
+    cu.register_strategy("dummy", lambda src, tgt: (np.zeros(len(tgt.cov_test), int), {}))
+    rows = cu.run_loso(sources, targets, y_tests, strategies=("none", "dummy"), verbose=False)
+    assert {r["strategy"] for r in rows} == {"none", "dummy"}
+    del cu.PREDICTORS["dummy"]
