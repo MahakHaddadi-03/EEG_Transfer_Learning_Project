@@ -365,7 +365,7 @@ def _metrics(y_true, y_pred) -> dict:
     }
 
 
-def run_loso(sources, targets, y_tests, strategies=STRATEGIES, verbose=True) -> list[dict]:
+def run_loso(sources, targets, y_tests, strategies=STRATEGIES, verbose=True, predictions=None) -> list[dict]:
     subjects = sorted(sources)
     if len(subjects) < 3:
         raise ValueError("need at least three subjects")
@@ -375,6 +375,8 @@ def run_loso(sources, targets, y_tests, strategies=STRATEGIES, verbose=True) -> 
         for strategy in strategies:
             y_pred, diag = PREDICTORS[strategy](src, targets[t])
             m = _metrics(y_tests[t], y_pred)
+            if predictions is not None:
+                predictions[(targets[t].name, strategy)] = (np.asarray(y_tests[t]), np.asarray(y_pred))
             rows.append({
                 "target_subject": targets[t].name,
                 "strategy": strategy,
@@ -453,6 +455,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--phases", choices=["both", "train", "test"], default="both")
     p.add_argument("--rejected-policy", choices=["exclude", "include"], default="exclude")
     p.add_argument("--strategies", nargs="+", default=list(LIBRARY), choices=sorted(LIBRARY))
+    p.add_argument("--save-predictions", action="store_true",
+                   help="also save per-trial predictions (needed for the split-half headroom analysis)")
     p.add_argument("--max-abs-uv", type=float, default=None,
                    help="OpenBMI sensitivity: drop trials whose peak |amplitude| exceeds this (assumes microvolts)")
     p.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "outputs" / "cov_uda")
@@ -467,7 +471,15 @@ def main(argv: list[str] | None = None) -> None:
         tag = f"openbmi_{a.phases}" + (f"_maxabs{a.max_abs_uv:g}" if a.max_abs_uv is not None else "")
         if a.max_abs_uv is not None:
             print(f"[amplitude filter] dropped {load_openbmi.last_dropped[0]} trials (max_abs_uv={a.max_abs_uv:g})")
-    rows = run_loso(*data, strategies=a.strategies)
+    preds = {} if a.save_predictions else None
+    rows = run_loso(*data, strategies=a.strategies, predictions=preds)
+    if preds is not None:
+        a.out_dir.mkdir(parents=True, exist_ok=True)
+        arrays = {}
+        for (subj, strat), (yt, yp) in preds.items():
+            arrays[f"{subj}|true"] = yt
+            arrays[f"{subj}|{strat}"] = yp
+        np.savez_compressed(a.out_dir / f"cov_uda_predictions_{tag}.npz", **arrays)
     summary = summarize(rows, a.strategies)
     summary["dataset"], summary["tag"] = a.dataset, tag
     summary["accuracy_summary"] = summarize(rows, a.strategies, "accuracy")["strategies"]
