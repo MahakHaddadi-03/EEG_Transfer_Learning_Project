@@ -236,7 +236,8 @@ def test_new_strategy_can_be_registered():
 
 # ---- strategy library (D15) ----
 def test_library_is_full_factorial_and_registered():
-    assert set(cu.LIBRARY) == set(cu.PREDICTORS)
+    assert set(cu.PREDICTORS) - set(cu.LIBRARY) == set(cu.ENSEMBLES) | set(cu.B_STRATEGIES)
+    assert set(cu.LIBRARY) <= set(cu.PREDICTORS)
     assert len(cu.LIBRARY) == len(cu.COV_ALIGN) * len(cu.FEAT_ALIGN) == 9
 
 
@@ -340,3 +341,84 @@ def test_riemann_mean_survives_near_singular_trial_covariances():
     shrunk = (1 - cu.RA_SHRINK) * covs + cu.RA_SHRINK * scale * np.eye(n)
     aligned = np.matmul(np.matmul(w, shrunk), w.T)
     assert np.allclose(cu.riemann_mean(aligned), np.eye(n), atol=1e-5)
+
+
+# ---- ensembles (D16) ----
+def test_ensemble_registered_and_label_free():
+    for name in cu.ENSEMBLES:
+        assert name in cu.PREDICTORS
+    sources, targets, _ = make_subjects(4)
+    src = [sources[s] for s in (2, 3, 4)]
+    for name in cu.ENSEMBLES:
+        a, _ = cu.PREDICTORS[name](src, targets[1])
+        b, _ = cu.PREDICTORS[name](src, cu.Target("x", targets[1].cov_adapt, targets[1].cov_test))
+        assert np.array_equal(a, b) and set(np.unique(a)) <= {0, 1}
+
+
+def test_single_member_ensemble_equals_the_member():
+    sources, targets, _ = make_subjects(4)
+    src = [sources[s] for s in (2, 3, 4)]
+    one = cu._make_ensemble(("ea",), "mean")
+    assert np.array_equal(one(src, targets[1])[0], cu.predict_ea(src, targets[1])[0])
+    vote = cu._make_ensemble(("ea",), "vote")
+    assert np.array_equal(vote(src, targets[1])[0], cu.predict_ea(src, targets[1])[0])
+
+
+def test_score_sign_matches_prediction():
+    sources, targets, _ = make_subjects(4)
+    src = [sources[s] for s in (2, 3, 4)]
+    scores, _ = cu.score_strategy(src, targets[1], "ea", "none")
+    assert np.array_equal((scores > 0).astype(int), cu.predict_ea(src, targets[1])[0])
+
+
+def test_majority_vote_equals_manual_vote():
+    sources, targets, _ = make_subjects(5)
+    src = [sources[s] for s in (2, 3, 4, 5)]
+    votes = np.array([cu.PREDICTORS[m](src, targets[1])[0] for m in ("none", "ea", "ra")])
+    assert np.array_equal(cu.PREDICTORS["vote_all"](src, targets[1])[0], (votes.mean(axis=0) > 0.5).astype(int))
+
+
+def test_summary_has_paired_comparison_with_ea():
+    sources, targets, y_tests = make_subjects(5)
+    rows = cu.run_loso(sources, targets, y_tests, strategies=("none", "ea", "ra", "ens_all"), verbose=False)
+    out = cu.summarize(rows, ("none", "ea", "ra", "ens_all"))
+    assert set(out["paired_vs_ea"]) == {"none", "ra", "ens_all"}
+
+
+# ---- option B (D17) ----
+def test_tangent_vector_dimension_and_norm():
+    X, _ = make_data(7, n=10, ch=6, samples=200)
+    covs = cu.trial_covariances(X)
+    v = cu.tangent_vectors(covs, shrink=0.0)
+    assert v.shape == (10, 6 * 7 // 2)
+    logs = np.array([cu.log_spd(c) for c in covs])
+    assert np.allclose((v ** 2).sum(axis=1), (logs ** 2).sum(axis=(1, 2)))  # Frobenius norm kept
+
+
+def test_nearest_sources_drops_the_outlier_subject():
+    sources, targets, _ = make_subjects(6)
+    odd = sources[6]
+    sources[6] = cu.Source("odd", odd.cov_adapt * 80.0, odd.cov_train * 80.0, odd.y_train)
+    chosen = cu.nearest_sources([sources[s] for s in (2, 3, 4, 5, 6)], targets[1], fraction=0.8)
+    assert len(chosen) == 4 and all(c.name != "odd" for c in chosen)
+
+
+def test_b_strategies_registered_run_and_are_label_free():
+    for name in cu.B_STRATEGIES:
+        assert name in cu.PREDICTORS
+    sources, targets, y_tests = make_subjects(5)
+    rows = cu.run_loso(sources, targets, y_tests, strategies=cu.B_STRATEGIES, verbose=False)
+    assert len(rows) == 5 * 3
+    src = [sources[s] for s in (2, 3, 4, 5)]
+    for name in cu.B_STRATEGIES:
+        a, _ = cu.PREDICTORS[name](src, targets[1])
+        b, _ = cu.PREDICTORS[name](src, cu.Target("x", targets[1].cov_adapt, targets[1].cov_test))
+        assert np.array_equal(a, b)
+
+
+def test_ts_ea_is_invariant_to_target_gain():
+    sources, targets, _ = make_subjects(5)
+    src = [sources[s] for s in (2, 3, 4, 5)]
+    t = targets[1]
+    scaled = cu.Target(t.name, t.cov_adapt * 30.0, t.cov_test * 30.0)
+    assert np.array_equal(cu.PREDICTORS["ts_ea"](src, t)[0], cu.PREDICTORS["ts_ea"](src, scaled)[0])

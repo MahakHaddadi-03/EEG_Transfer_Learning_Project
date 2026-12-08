@@ -195,12 +195,8 @@ def _source_class_means(s: Source):
 # Strategies. A strategy = covariance alignment x feature alignment.
 # Every step uses only unlabeled target data (cov_adapt) and the source labels.
 # --------------------------------------------------------------------------
-def _fit_predict(Ftr, ytr, Fte):
-    lda = LinearDiscriminantAnalysis().fit(Ftr, ytr)
-    return lda.predict(Fte)
-
-
-def predict_strategy(sources: list[Source], target: Target, cov_align: str, feat_align: str) -> tuple[np.ndarray, dict]:
+def _strategy_core(sources: list[Source], target: Target, cov_align: str, feat_align: str):
+    """Fit one strategy; returns (fitted LDA, target test features, diagnostics)."""
     if cov_align not in COV_ALIGN or feat_align not in FEAT_ALIGN:
         raise ValueError("unknown alignment")
     _check_sources(sources)
@@ -234,7 +230,19 @@ def predict_strategy(sources: list[Source], target: Target, cov_align: str, feat
         ys.append(s.y_train)
     if feat_align == "mean":
         f_test = f_test - f_adapt_t.mean(axis=0)
-    return _fit_predict(np.concatenate(train_feats), np.concatenate(ys), f_test), diag
+    lda = LinearDiscriminantAnalysis().fit(np.concatenate(train_feats), np.concatenate(ys))
+    return lda, f_test, diag
+
+
+def predict_strategy(sources: list[Source], target: Target, cov_align: str, feat_align: str) -> tuple[np.ndarray, dict]:
+    lda, f_test, diag = _strategy_core(sources, target, cov_align, feat_align)
+    return lda.predict(f_test), diag
+
+
+def score_strategy(sources: list[Source], target: Target, cov_align: str, feat_align: str) -> tuple[np.ndarray, dict]:
+    """LDA decision values (> 0 means class 'right')."""
+    lda, f_test, diag = _strategy_core(sources, target, cov_align, feat_align)
+    return lda.decision_function(f_test), diag
 
 
 def _make(cov_align: str, feat_align: str) -> Callable:
@@ -261,6 +269,107 @@ def _name(c: str, f: str) -> str:
 
 PREDICTORS: dict[str, Callable] = {_name(c, f): _make(c, f) for c in COV_ALIGN for f in FEAT_ALIGN}
 assert set(PREDICTORS) == set(LIBRARY)
+_PARTS = {_name(c, f): (c, f) for c in COV_ALIGN for f in FEAT_ALIGN}
+
+# Transfer-learning ENSEMBLES (decision D16, fixed before running). They combine the
+# outputs of several strategies instead of choosing one; weights are equal, never tuned.
+ENSEMBLES = {
+    "ens_all": (("none", "ea", "ra"), "mean"),    # mean of LDA decision values
+    "ens_ea_ra": (("ea", "ra"), "mean"),
+    "vote_all": (("none", "ea", "ra"), "vote"),   # majority vote of predicted classes
+}
+
+
+def _make_ensemble(members: tuple[str, ...], mode: str) -> Callable:
+    def predictor(sources, target):
+        if mode == "mean":
+            scores = [score_strategy(sources, target, *_PARTS[m])[0] for m in members]
+            return (np.mean(scores, axis=0) > 0).astype(int), {}
+        votes = [predict_strategy(sources, target, *_PARTS[m])[0] for m in members]
+        return (np.mean(votes, axis=0) > 0.5).astype(int), {}
+    return predictor
+
+
+for _n, (_members, _mode) in ENSEMBLES.items():
+    PREDICTORS[_n] = _make_ensemble(_members, _mode)
+
+
+# --------------------------------------------------------------------------
+# Option B: strategies with genuinely different behaviour (decision D17, fixed
+# before running):
+#   ea_near : EA, but only the NEAREST half of the source subjects is used
+#             (log-Euclidean distance between mean covariances of the unlabeled
+#             adaptation sessions; the fraction is fixed, not tuned)
+#   ts_ea   : tangent-space features of EA-aligned covariances + shrinkage LDA
+#   ts_ra   : same with RA alignment (Riemannian mean = identity = reference)
+# --------------------------------------------------------------------------
+NEAR_FRACTION = 0.5
+TS_SHRINK = RA_SHRINK
+B_STRATEGIES = ("ea_near", "ts_ea", "ts_ra")
+
+
+def log_spd(matrix: np.ndarray) -> np.ndarray:
+    return _sym_apply(matrix, lambda v: np.log(np.maximum(v, 1e-12 * v.max())))
+
+
+def _logref(cov_adapt: np.ndarray) -> np.ndarray:
+    return log_spd(np.asarray(cov_adapt, dtype=np.float64).mean(axis=0))
+
+
+def nearest_sources(sources: list[Source], target: Target, fraction: float = NEAR_FRACTION) -> list[Source]:
+    """The ceil(fraction * n) sources whose unlabeled mean covariance is closest to the target's."""
+    if not 0 < fraction <= 1:
+        raise ValueError("fraction must be in (0, 1]")
+    for s in sources:
+        s._cache.setdefault("logref", _logref(s.cov_adapt))
+    lt = _logref(target.cov_adapt)
+    dist = np.array([np.linalg.norm(s._cache["logref"] - lt) for s in sources])
+    keep = max(1, int(np.ceil(fraction * len(sources))))
+    order = np.argsort(dist, kind="stable")[:keep]
+    return [sources[i] for i in sorted(order)]
+
+
+def predict_near(sources: list[Source], target: Target) -> tuple[np.ndarray, dict]:
+    chosen = nearest_sources(sources, target)
+    pred, diag = predict_strategy(chosen, target, "ea", "none")
+    diag["n_sources_used"] = len(chosen)
+    return pred, diag
+
+
+def tangent_vectors(covs: np.ndarray, shrink: float = TS_SHRINK) -> np.ndarray:
+    """vec(log(C)) with off-diagonal terms scaled by sqrt(2): (n, d(d+1)/2)."""
+    covs = np.asarray(covs, dtype=np.float64)
+    d = covs.shape[-1]
+    scale = np.trace(covs, axis1=-2, axis2=-1)[:, None, None] / d
+    shrunk = (1.0 - shrink) * covs + shrink * scale * np.eye(d)
+    logs = _sym_apply(shrunk, np.log)
+    iu = np.triu_indices(d)
+    weights = np.where(iu[0] == iu[1], 1.0, np.sqrt(2.0))
+    return logs[:, iu[0], iu[1]] * weights
+
+
+def _source_ts(s: Source, cov_align: str) -> np.ndarray:
+    key = ("ts", cov_align)
+    if key not in s._cache:
+        w = _source_whitener(s, cov_align)
+        aligned = np.matmul(np.matmul(w, s.cov_train), w.T)
+        s._cache[key] = tangent_vectors(aligned).astype(np.float32)
+    return s._cache[key]
+
+
+def predict_ts(sources: list[Source], target: Target, cov_align: str) -> tuple[np.ndarray, dict]:
+    _check_sources(sources)
+    feats = np.concatenate([_source_ts(s, cov_align) for s in sources]).astype(np.float64)
+    y = np.concatenate([s.y_train for s in sources])
+    w_t = whitener(target.cov_adapt, cov_align)
+    test = tangent_vectors(np.matmul(np.matmul(w_t, target.cov_test), w_t.T))
+    lda = LinearDiscriminantAnalysis(solver="lsqr", shrinkage="auto").fit(feats, y)
+    return lda.predict(test), {}
+
+
+PREDICTORS["ea_near"] = predict_near
+PREDICTORS["ts_ea"] = lambda sources, target: predict_ts(sources, target, "ea")
+PREDICTORS["ts_ra"] = lambda sources, target: predict_ts(sources, target, "ra")
 
 
 def register_strategy(name: str, fn: Callable) -> None:
@@ -276,6 +385,7 @@ def load_bci2a(
     processed_dir: Path | None = None,
     label_dir: Path | None = None,
     rejected_policy: str = "exclude",
+    include_test_labels: bool = True,
 ):
     """Return (sources_by_subject, targets_by_subject, y_test_by_subject).
 
@@ -297,10 +407,16 @@ def load_bci2a(
         # Target role: the adaptation session is read WITHOUT labels.
         unl = load_unlabeled(t_stem, processed_dir)
         adapt_t = trial_covariances(unl["X"])[adaptation_mask(unl["rejected"], rejected_policy)]
-        test = _load_and_validate(e_stem, processed_dir, label_dir)
-        tmask = make_trial_mask(test, rejected_policy=rejected_policy, classes=BINARY_CLASSES)
-        targets[s] = Target(f"A{s:02d}", adapt_t, trial_covariances(test["X"])[tmask])
-        y_tests[s] = np.asarray(test["y"])[tmask]
+        if include_test_labels:
+            test = _load_and_validate(e_stem, processed_dir, label_dir)
+            tmask = make_trial_mask(test, rejected_policy=rejected_policy, classes=BINARY_CLASSES)
+            targets[s] = Target(f"A{s:02d}", adapt_t, trial_covariances(test["X"])[tmask])
+            y_tests[s] = np.asarray(test["y"])[tmask]
+        else:
+            test = load_unlabeled(e_stem, processed_dir)
+            tmask = adaptation_mask(test["rejected"], rejected_policy)
+            targets[s] = Target(f"A{s:02d}", adapt_t, trial_covariances(test["X"])[tmask])
+            y_tests[s] = None
     return sources, targets, y_tests
 
 
@@ -309,6 +425,7 @@ def load_openbmi(
     processed_dir: Path | None = None,
     phases: str = "both",
     max_abs_uv: float | None = None,
+    include_test_labels: bool = True,
 ):
     """OpenBMI: session 1 = adapt/train, session 2 = test.
 
@@ -348,7 +465,7 @@ def load_openbmi(
         sources[s] = Source(f"S{s:02d}", covs1, covs1, y1)
         # Target role: adaptation session read WITHOUT labels.
         covs1_unl, _ = read(s, 1, False)
-        covs2, y2 = read(s, 2, True)
+        covs2, y2 = read(s, 2, include_test_labels)
         targets[s] = Target(f"S{s:02d}", covs1_unl, covs2)
         y_tests[s] = y2
     return sources, targets, y_tests
@@ -409,12 +526,15 @@ def summarize(rows: list[dict], strategies: Iterable[str], metric: str = "balanc
         "strategies": {s: {"mean": float(v.mean()), "sd": float(v.std(ddof=1))} for s, v in table.items()},
         "best_fixed_strategy": max(strategies, key=lambda s: table[s].mean()),
         "paired_vs_none": {},
+        "paired_vs_ea": {},
     }
-    if "none" in table:
+    for ref, key in (("none", "paired_vs_none"), ("ea", "paired_vs_ea")):
+        if ref not in table:
+            continue
         for s in strategies:
-            if s == "none":
+            if s == ref:
                 continue
-            d = table[s] - table["none"]
+            d = table[s] - table[ref]
             entry = {
                 "mean_diff": float(d.mean()), "sd_diff": float(d.std(ddof=1)),
                 "bootstrap95_ci": _bootstrap_ci(d),
@@ -422,8 +542,8 @@ def summarize(rows: list[dict], strategies: Iterable[str], metric: str = "balanc
             }
             if len(d) >= 6 and np.any(d != 0):
                 entry["wilcoxon_p"] = float(stats.wilcoxon(d).pvalue)
-                entry["paired_t_p"] = float(stats.ttest_rel(table[s], table["none"]).pvalue)
-            out["paired_vs_none"][s] = entry
+                entry["paired_t_p"] = float(stats.ttest_rel(table[s], table[ref]).pvalue)
+            out[key][s] = entry
     stacked = np.vstack([table[s] for s in strategies])
     out["oracle_upper_bound"] = {
         "mean": float(stacked.max(axis=0).mean()),
@@ -454,7 +574,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--label-dir", type=Path, default=None)
     p.add_argument("--phases", choices=["both", "train", "test"], default="both")
     p.add_argument("--rejected-policy", choices=["exclude", "include"], default="exclude")
-    p.add_argument("--strategies", nargs="+", default=list(LIBRARY), choices=sorted(LIBRARY))
+    p.add_argument("--strategies", nargs="+", default=list(LIBRARY), choices=sorted(PREDICTORS))
     p.add_argument("--save-predictions", action="store_true",
                    help="also save per-trial predictions (needed for the split-half headroom analysis)")
     p.add_argument("--max-abs-uv", type=float, default=None,
