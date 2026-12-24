@@ -63,6 +63,36 @@ def _metric_text(value) -> str:
     return "N/A" if percentage is None else f"{percentage:.2f}%"
 
 
+def _kappa_text(value) -> str:
+    """Cohen's kappa is not a percentage; show it as a plain number."""
+    return "N/A" if value is None else f"{float(value):.3f}"
+
+
+def selection_summary(selection: dict) -> str:
+    """One plain-language sentence describing what the selector decided (no labels involved)."""
+    strategy = selection.get("strategy")
+    if selection.get("policy") == "conservative":
+        if selection.get("switched"):
+            return (f"Switched from EA to `{strategy}`: the predicted gain exceeded the safety margin "
+                    f"({selection.get('margin')}). This decision uses unlabeled data only.")
+        return "Stayed with EA: the evidence for another strategy was not strong enough."
+    return f"Fixed strategy `{strategy}` (no selection)."
+
+
+def outcome_note(selection: dict, difference_pp) -> tuple[str, str]:
+    """(level, text) comparing the final score with fixed EA. Scoring happens after the decision."""
+    if difference_pp is None:
+        return "info", "No metrics available."
+    if selection.get("policy") == "conservative" and not selection.get("switched"):
+        return "info", "The selector kept EA, so the result is identical to the fixed EA baseline."
+    if abs(difference_pp) < 1e-9:
+        return "info", "Same score as fixed EA."
+    if difference_pp > 0:
+        return "success", f"Better than fixed EA by {difference_pp:.2f} percentage points on this subject."
+    return ("warning", f"Worse than fixed EA by {abs(difference_pp):.2f} percentage points on this subject. "
+            "The selector cannot see test labels when it decides, so this can happen.")
+
+
 def _safe_run_details(run: dict) -> dict:
     """Expose compact run details only; never send raw EEG arrays to the UI."""
     return {key: run.get(key) for key in ("subject", "status", "validation", "features", "selection",
@@ -95,8 +125,12 @@ def main() -> None:
         mode_label = st.selectbox("Strategy Selection", ["Fixed", "Conservative"])
         mode = {"Fixed": "fixed", "Conservative": "conservative"}[mode_label]
         available = sorted(cu.PREDICTORS)
-        fixed_strategy = st.selectbox("Fixed Strategy" if mode == "fixed" else "Default Strategy",
-                                      available, index=available.index("ea"))
+        if mode == "fixed":
+            fixed_strategy = st.selectbox("Fixed Strategy", available, index=available.index("ea"))
+        else:
+            fixed_strategy = "ea"
+            st.caption("Conservative mode: EA is the default. The selector switches only when its predicted "
+                       "gain exceeds a margin chosen on the training subjects.")
         score_label = st.radio("Evaluation", ["Evaluation Enabled", "Evaluation Disabled"], index=0)
         score = score_label == "Evaluation Enabled"
 
@@ -157,7 +191,9 @@ def main() -> None:
         st.write(f"**Selected Strategy:** `{result['selected_strategy']}`")
         st.write(f"**Fixed EA Baseline:** `{result['baseline_strategy']}`")
         if selection:
-            st.json({key: value for key, value in selection.items() if key != "strategy"})
+            st.info(selection_summary(selection))
+            with st.expander("Selection details"):
+                st.json({key: value for key, value in selection.items() if key != "strategy"})
 
         if not result["scored"]:
             st.info("Evaluation was intentionally disabled. Target test labels were not loaded, and no metrics are reported.")
@@ -168,18 +204,20 @@ def main() -> None:
             left.metric("Selected Strategy Balanced Accuracy", _metric_text(metrics["selected"]["balanced_accuracy"]))
             right.metric("Fixed EA Baseline Balanced Accuracy", _metric_text(metrics["fixed_ea"]["balanced_accuracy"]))
             left, right = st.columns(2)
-            left.metric("Selected Strategy Cohen's Kappa", _metric_text(metrics["selected"]["cohen_kappa"]))
-            right.metric("Fixed EA Baseline Cohen's Kappa", _metric_text(metrics["fixed_ea"]["cohen_kappa"]))
+            left.metric("Selected Strategy Cohen's Kappa", _kappa_text(metrics["selected"]["cohen_kappa"]))
+            right.metric("Fixed EA Baseline Cohen's Kappa", _kappa_text(metrics["fixed_ea"]["cohen_kappa"]))
             difference = metrics["balanced_accuracy_difference_pp"]
             st.metric("Performance Difference (percentage points)", "N/A" if difference is None else f"{difference:+.2f}")
             st.caption("Difference = selected strategy Balanced Accuracy minus Fixed EA Baseline Balanced Accuracy.")
+            level, note = outcome_note(selection, difference)
+            getattr(st, level)(note)
             st.table([
                 {"Run": "Selected Strategy", "Strategy": result["selected_strategy"],
                  "Balanced Accuracy": _metric_text(metrics["selected"]["balanced_accuracy"]),
-                 "Cohen's Kappa": _metric_text(metrics["selected"]["cohen_kappa"])},
+                 "Cohen's Kappa": _kappa_text(metrics["selected"]["cohen_kappa"])},
                 {"Run": "Fixed EA Baseline", "Strategy": result["baseline_strategy"],
                  "Balanced Accuracy": _metric_text(metrics["fixed_ea"]["balanced_accuracy"]),
-                 "Cohen's Kappa": _metric_text(metrics["fixed_ea"]["cohen_kappa"])},
+                 "Cohen's Kappa": _kappa_text(metrics["fixed_ea"]["cohen_kappa"])},
             ])
 
         st.subheader("Graph Execution Logs")

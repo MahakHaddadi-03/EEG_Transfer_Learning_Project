@@ -174,6 +174,7 @@ def nested_outcomes(sources, targets, y_tests, families=FAMILIES, out_csv: Path 
                 r["held_out"], r["subject"], r["ba"] = int(r["held_out"]), int(r["subject"]), float(r["ba"])
                 rows.append(r)
         done = {r["held_out"] for r in rows}
+        _check_resume_compatible(rows, tuple(families), len(subjects), max_train)
         if behavior_csv is not None:
             have = {r["held_out"] for r in behavior_rows}
             if not done <= have:
@@ -213,6 +214,27 @@ def nested_outcomes(sources, targets, y_tests, families=FAMILIES, out_csv: Path 
             print(f"[nested] held-out {h} done ({len(done) + 1}/{len(subjects)})", flush=True)
         done.add(h)
     return rows
+
+
+def _check_resume_compatible(rows: list[dict], families, n_subjects: int, max_train) -> None:
+    """Refuse to resume from an outcome file made with a different setup.
+
+    Every held-out fold must contain exactly the requested strategies and the
+    expected number of subjects (held-out + training subjects). Otherwise old
+    numbers would silently be mixed with the new setup.
+    """
+    expected_subjects = n_subjects if max_train is None else 1 + min(max_train, n_subjects - 1)
+    by_fold: dict[int, dict[int, set]] = {}
+    for r in rows:
+        by_fold.setdefault(r["held_out"], {}).setdefault(r["subject"], set()).add(r["strategy"])
+    for h, subj in by_fold.items():
+        if any(strats != set(families) for strats in subj.values()):
+            raise RuntimeError(f"existing outcome file has different strategies in fold {h}; "
+                               "delete it (or use a new --out-dir) to restart")
+        if len(subj) != expected_subjects:
+            raise RuntimeError(f"existing outcome file has {len(subj)} subjects in fold {h}, expected "
+                               f"{expected_subjects} (different --max-train or subject list); "
+                               "delete it (or use a new --out-dir) to restart")
 
 
 def _append_rows(path: Path, rows: list[dict]) -> None:

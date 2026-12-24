@@ -40,3 +40,25 @@ def test_dashboard_has_no_persian_or_rtl_direction_text():
     assert not any("\u0600" <= char <= "\u06ff" for char in source)
     assert "direction: ltr" in source
     assert "direction: rtl" not in source
+
+
+def test_selection_summary_and_outcome_note():
+    stayed = {"policy": "conservative", "strategy": "ea", "switched": False, "margin": 0.02}
+    moved = {"policy": "conservative", "strategy": "ts_ra", "switched": True, "margin": 0.02}
+    assert "Stayed with EA" in app.selection_summary(stayed)
+    assert "ts_ra" in app.selection_summary(moved)
+    assert app.outcome_note(stayed, 0.0)[0] == "info"
+    assert app.outcome_note(moved, 3.0)[0] == "success"
+    assert app.outcome_note(moved, -8.5)[0] == "warning"
+    assert app.outcome_note(moved, None)[0] == "info"
+
+
+def test_dashboard_renders_without_error_before_any_run():
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(str(app.ROOT / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    labels = [s.label for s in at.sidebar.selectbox]
+    assert "Fixed Strategy" in labels
+    at.sidebar.selectbox[2].select("Conservative").run()
+    labels = [s.label for s in at.sidebar.selectbox]
+    assert "Default Strategy" not in labels and "Fixed Strategy" not in labels

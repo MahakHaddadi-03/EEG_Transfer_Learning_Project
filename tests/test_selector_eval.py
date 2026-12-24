@@ -215,3 +215,22 @@ def test_evaluate_with_behavior_and_split():
     assert {"conservative", "conservative_beh", "ridge_beh", "boosting_beh"} <= set(sel)
     assert sum(sel["conservative_beh"]["selection_counts"].values()) == 3
     assert 0.0 <= sel["conservative"]["share_switched_from_ea"] <= 1.0
+
+
+def test_resume_refuses_outcome_file_with_different_strategies(tmp_path):
+    import numpy as np, pytest
+    from src import cov_uda as cu, selector_eval as se
+    rng = np.random.default_rng(0)
+    cov = lambda n: cu.trial_covariances(rng.standard_normal((n, 4, 100)))
+    y = np.array([0, 1] * 20)
+    src = {i: cu.Source(f"S{i}", cov(40), cov(40), y) for i in range(1, 5)}
+    tgt = {i: cu.Target(f"S{i}", cov(40), cov(40)) for i in range(1, 5)}
+    yt = {i: y for i in src}
+    path = tmp_path / "o.csv"
+    se.nested_outcomes(src, tgt, yt, families=("none", "ea"), out_csv=path, verbose=False)
+    with pytest.raises(RuntimeError):
+        se.nested_outcomes(src, tgt, yt, families=("none", "ea", "ts_ra"), out_csv=path, verbose=False)
+    with pytest.raises(RuntimeError):
+        se.nested_outcomes(src, tgt, yt, families=("none", "ea"), out_csv=path, verbose=False, max_train=2)
+    # same setup resumes fine
+    se.nested_outcomes(src, tgt, yt, families=("none", "ea"), out_csv=path, verbose=False)

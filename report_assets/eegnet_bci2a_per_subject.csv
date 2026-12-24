@@ -1,0 +1,10 @@
+target_subject,method,validation_subject,selected_epochs,device,rejected_policy,n_source_subjects,n_train_trials,n_test_trials,n_test_left,n_test_right,accuracy,balanced_accuracy,cohen_kappa
+A01,zero_shot_cross_subject_cross_session_EEGNet,A02,11,cuda,exclude,8,1025,141,71,70,0.5319148936170213,0.5285714285714286,0.057524812639254574
+A02,zero_shot_cross_subject_cross_session_EEGNet,A03,58,cuda,exclude,8,1027,142,71,71,0.5422535211267606,0.5422535211267605,0.08450704225352113
+A03,zero_shot_cross_subject_cross_session_EEGNet,A04,1,cuda,exclude,8,1026,137,67,70,0.5109489051094891,0.5,0.0
+A04,zero_shot_cross_subject_cross_session_EEGNet,A05,1,cuda,exclude,8,1034,116,59,57,0.5086206896551724,0.5,0.0
+A05,zero_shot_cross_subject_cross_session_EEGNet,A06,27,cuda,exclude,8,1034,135,70,65,0.5333333333333333,0.515934065934066,0.03297328027288238
+A06,zero_shot_cross_subject_cross_session_EEGNet,A07,1,cuda,exclude,8,1050,108,53,55,0.49074074074074076,0.5,0.0
+A07,zero_shot_cross_subject_cross_session_EEGNet,A08,33,cuda,exclude,8,1030,140,71,69,0.4785714285714286,0.4785670545009185,-0.04285714285714293
+A08,zero_shot_cross_subject_cross_session_EEGNet,A09,15,cuda,exclude,8,1031,134,66,68,0.917910447761194,0.9175579322638145,0.8356744704570791
+A09,zero_shot_cross_subject_cross_session_EEGNet,A01,55,cuda,exclude,8,1047,130,65,65,0.6461538461538462,0.6461538461538461,0.29230769230769227

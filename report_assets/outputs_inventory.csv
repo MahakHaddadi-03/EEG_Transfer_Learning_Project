@@ -1,0 +1,67 @@
+relative_path,size_bytes,modified_local,command_or_tag
+outputs/.gitkeep,0,2026-11-28 00:50:56,NOT FOUND (no command/tag metadata in file)
+outputs/agent/agent_record_openbmi_S07.json,1794,2026-12-07 11:54:25,NOT FOUND
+outputs/cov_uda/cov_uda_fold_results_bci2a_exclude.csv,3053,2026-12-06 19:30:39,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda/cov_uda_fold_results_openbmi_both.csv,36333,2026-12-06 20:00:38,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda/cov_uda_fold_results_openbmi_both_maxabs500.csv,36939,2026-12-06 20:14:29,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda/cov_uda_fold_results_openbmi_train.csv,9198,2026-12-06 19:12:52,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda/cov_uda_summary_bci2a_exclude.json,1815,2026-12-06 19:30:39,bci2a_exclude
+outputs/cov_uda/cov_uda_summary_openbmi_both.json,5215,2026-12-06 20:00:38,openbmi_both
+outputs/cov_uda/cov_uda_summary_openbmi_both_maxabs500.json,5226,2026-12-06 20:14:29,openbmi_both_maxabs500
+outputs/cov_uda/cov_uda_summary_openbmi_train.json,1697,2026-12-06 19:12:52,openbmi_train
+outputs/cov_uda_B/cov_uda_fold_results_bci2a_exclude.csv,6052,2026-12-07 00:37:59,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_B/cov_uda_fold_results_openbmi_both.csv,23124,2026-12-07 00:58:43,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_B/cov_uda_predictions_bci2a_exclude.npz,15843,2026-12-07 00:37:59,NOT FOUND (no command/tag metadata in file)
+outputs/cov_uda_B/cov_uda_predictions_openbmi_both.npz,99515,2026-12-07 00:58:42,NOT FOUND (no command/tag metadata in file)
+outputs/cov_uda_B/cov_uda_summary_bci2a_exclude.json,5146,2026-12-07 00:37:59,bci2a_exclude
+outputs/cov_uda_B/cov_uda_summary_openbmi_both.json,5299,2026-12-07 00:58:43,openbmi_both
+outputs/cov_uda_B/selector_behavior_openbmi_both_beh.csv,157908,2026-12-07 18:06:38,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_B/selector_descriptors_bci2a_exclude.npz,35966,2026-12-07 01:29:45,NOT FOUND (no command/tag metadata in file)
+outputs/cov_uda_B/selector_descriptors_openbmi_both.npz,1663526,2026-12-07 15:13:19,NOT FOUND (no command/tag metadata in file)
+outputs/cov_uda_B/selector_outcomes_bci2a_exclude.csv,9472,2026-12-07 01:29:59,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_B/selector_outcomes_openbmi_both.csv,89269,2026-12-07 04:22:19,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_B/selector_outcomes_openbmi_both_beh.csv,89269,2026-12-07 18:06:38,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_B/selector_summary_bci2a_exclude.json,3166,2026-12-07 01:30:07,NOT FOUND
+outputs/cov_uda_B/selector_summary_openbmi_both.json,3276,2026-12-07 11:27:47,NOT FOUND
+outputs/cov_uda_B/selector_summary_openbmi_both_beh_dev.json,5143,2026-12-07 18:11:15,NOT FOUND
+outputs/cov_uda_ensemble/cov_uda_fold_results_bci2a_exclude.csv,5931,2026-12-07 00:27:30,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_ensemble/cov_uda_fold_results_openbmi_both.csv,22297,2026-12-07 00:24:32,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_ensemble/cov_uda_summary_bci2a_exclude.json,5174,2026-12-07 00:27:30,bci2a_exclude
+outputs/cov_uda_ensemble/cov_uda_summary_openbmi_both.json,5335,2026-12-07 00:24:32,openbmi_both
+outputs/cov_uda_selector/cov_uda_fold_results_bci2a_exclude.csv,3119,2026-12-06 23:57:54,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_selector/cov_uda_fold_results_openbmi_both.csv,11845,2026-12-06 20:45:14,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_selector/cov_uda_predictions_bci2a_exclude.npz,8991,2026-12-06 23:57:54,NOT FOUND (no command/tag metadata in file)
+outputs/cov_uda_selector/cov_uda_predictions_openbmi_both.npz,56044,2026-12-06 20:45:14,NOT FOUND (no command/tag metadata in file)
+outputs/cov_uda_selector/cov_uda_summary_bci2a_exclude.json,1793,2026-12-06 23:57:54,bci2a_exclude
+outputs/cov_uda_selector/cov_uda_summary_openbmi_both.json,1840,2026-12-06 20:45:14,openbmi_both
+outputs/cov_uda_selector/selector_descriptors_bci2a_exclude.npz,35966,2026-12-06 23:58:38,NOT FOUND (no command/tag metadata in file)
+outputs/cov_uda_selector/selector_descriptors_openbmi_both.npz,1663526,2026-12-06 20:50:40,NOT FOUND (no command/tag metadata in file)
+outputs/cov_uda_selector/selector_outcomes_bci2a_exclude.csv,6684,2026-12-06 23:58:50,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_selector/selector_outcomes_openbmi_both.csv,153079,2026-12-06 23:18:51,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_selector/selector_summary_bci2a_exclude.json,2778,2026-12-06 23:59:28,NOT FOUND
+outputs/cov_uda_selector/selector_summary_openbmi_both.json,2657,2026-12-06 23:31:38,NOT FOUND
+outputs/cov_uda_smoke/selector_behavior_openbmi_both_beh.csv,4139,2026-12-07 11:43:46,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_smoke/selector_descriptors_openbmi_both.npz,185510,2026-12-07 11:40:50,NOT FOUND (no command/tag metadata in file)
+outputs/cov_uda_smoke/selector_outcomes_openbmi_both_beh.csv,2225,2026-12-07 11:43:46,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/cov_uda_smoke/selector_summary_openbmi_both_beh_all.json,5137,2026-12-07 11:45:37,NOT FOUND
+outputs/headroom/cov_uda_fold_results_openbmi_both.csv,15494,2026-12-09 11:25:36,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/headroom/cov_uda_predictions_openbmi_both.npz,71778,2026-12-09 11:25:36,NOT FOUND (no command/tag metadata in file)
+outputs/headroom/cov_uda_summary_openbmi_both.json,3494,2026-12-09 11:25:36,openbmi_both
+outputs/stage4_csp_lda/fold_results_rejected-exclude_reg-none.csv,8207,2026-12-03 02:45:24,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/stage4_csp_lda/summary_rejected-exclude_reg-none.json,671,2026-12-03 02:45:24,zero_shot_cross_subject_cross_session_CSP_LDA
+outputs/stage4_csp_lda_sensitivity/fold_results_rejected-exclude_reg-none.csv,8207,2026-12-03 03:06:57,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/stage4_csp_lda_sensitivity/fold_results_rejected-exclude_reg-oas.csv,8197,2026-12-03 03:07:13,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/stage4_csp_lda_sensitivity/fold_results_rejected-include_reg-none.csv,8218,2026-12-03 03:07:30,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/stage4_csp_lda_sensitivity/fold_results_rejected-include_reg-oas.csv,8209,2026-12-03 03:07:47,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/stage4_csp_lda_sensitivity/sensitivity_comparisons.csv,1451,2026-12-03 03:20:47,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/stage4_csp_lda_sensitivity/sensitivity_per_subject.csv,1263,2026-12-03 03:20:47,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/stage4_csp_lda_sensitivity/summary_rejected-exclude_reg-none.json,671,2026-12-03 03:06:57,zero_shot_cross_subject_cross_session_CSP_LDA
+outputs/stage4_csp_lda_sensitivity/summary_rejected-exclude_reg-oas.json,669,2026-12-03 03:07:13,zero_shot_cross_subject_cross_session_CSP_LDA
+outputs/stage4_csp_lda_sensitivity/summary_rejected-include_reg-none.json,673,2026-12-03 03:07:30,zero_shot_cross_subject_cross_session_CSP_LDA
+outputs/stage4_csp_lda_sensitivity/summary_rejected-include_reg-oas.json,670,2026-12-03 03:07:47,zero_shot_cross_subject_cross_session_CSP_LDA
+outputs/stage5_eegnet/fold_results_eegnet.csv,515,2026-12-04 18:34:14,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/stage5_eegnet/summary_eegnet.json,695,2026-12-04 18:34:14,zero_shot_cross_subject_cross_session_EEGNet
+outputs/stage5_eegnet_full/fold_results_eegnet.csv,1401,2026-12-04 18:48:30,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/stage5_eegnet_full/summary_eegnet.json,757,2026-12-04 18:48:30,zero_shot_cross_subject_cross_session_EEGNet
+outputs/stage6_uda_csp_lda/uda_fold_results_rejected-exclude_reg-none.csv,2895,2026-12-05 15:53:54,NOT FOUND (no command metadata; infer from adjacent summary/name only)
+outputs/stage6_uda_csp_lda/uda_summary_rejected-exclude_reg-none.json,898,2026-12-06 03:38:48,"UDA: source T (labeled), target T (unlabeled), test target E"
